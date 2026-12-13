@@ -885,6 +885,25 @@ body[data-tab="stage"] section[data-tab="stage"]{display:block;}
 #evd .evopt{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.45;margin:0 0 10px;cursor:pointer;}
 #evd .evopt.off{opacity:.45;cursor:not-allowed;}
 #evd .evopt small{display:block;color:var(--dim);}
+/* Assistant (Claude) side panel */
+#aiPanel{position:fixed;top:0;right:0;bottom:0;width:min(420px,100vw);z-index:900;background:var(--panel);color:var(--fg);
+  border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.35);display:flex;flex-direction:column;}
+#aiPanel[hidden]{display:none;}
+#aiPanel .aihead{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);}
+#aiPanel .aihead b{flex:1;font-size:13px;letter-spacing:.04em;}
+#aiPanel .aiset{padding:10px 12px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5;display:grid;gap:6px;}
+#aiPanel .aiset[hidden]{display:none;}
+#aiPanel .aiset input[type=password]{width:100%;box-sizing:border-box;}
+#aiPanel .aiset small{color:var(--dim);}
+#aiLog{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.5;}
+#aiLog .aim{white-space:pre-wrap;word-wrap:break-word;padding:8px 10px;border-radius:8px;max-width:92%;}
+#aiLog .aim.u{align-self:flex-end;background:var(--panel2);border:1px solid var(--line2);}
+#aiLog .aim.a{align-self:flex-start;background:transparent;border:1px solid var(--line);}
+#aiLog .aim.t{align-self:flex-start;font-size:11px;color:var(--dim);border:none;padding:0 4px;}
+#aiLog .aim.e{align-self:stretch;color:var(--warn-fg,#ff8a80);border:1px solid currentColor;font-size:12px;}
+#aiLog .aihint{color:var(--dim);font-size:12px;}
+#aiForm{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--line);align-items:flex-end;}
+#aiForm textarea{flex:1;min-height:38px;max-height:140px;resize:vertical;font:inherit;font-size:13px;}
 .cfmbox{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:18px 20px;max-width:480px;box-shadow:0 12px 40px rgba(0,0,0,.45);}
 #cfmText{font-size:13px;line-height:1.55;margin-bottom:14px;white-space:pre-line;}
 .cfmbtns{display:flex;gap:8px;justify-content:flex-end;}
@@ -961,6 +980,7 @@ body[data-tab="stage"] section[data-tab="stage"]{display:block;}
   <button id="btnEmoImp" title="Load an LV1 session (.emo) into the builder">Import .emo…</button>
   <button id="btnSesExp" title="DiGiCo SD10 session: input names, mono/stereo, Rack 1 patch and Insert A sends to the LV1 MADI port. Shift-click to pick a different SD10 default session.">Export DiGiCo SD10</button>
   <button id="btnPdf" title="Input list + stage plot for the venue / vendor">Vendor input list (.pdf)</button>
+  <button id="btnAi" title="Ask Claude to edit this show: name and colour strips, build racks, set side-chains, answer questions">Assistant</button>
   <input type="file" id="fileEmo" accept=".emo" hidden>
   <input type="file" id="fileSes" accept=".ses" hidden>
   <span id="status" role="status"></span>
@@ -1224,6 +1244,23 @@ settings go into the .emo and come back on import. Untouched “stock” racks (
     <div class="cfmbtns"><button id="evdNo" class="small">Cancel</button><button id="evdOk" class="primary">Export .emo</button></div>
   </div>
 </div>
+
+<aside id="aiPanel" hidden aria-label="Assistant">
+  <div class="aihead"><b>ASSISTANT · Claude</b>
+    <button class="small" id="aiUndo" disabled title="Put the show back as it was before the assistant's last changes">Undo changes</button>
+    <button class="small" id="aiNew" title="Start a new conversation (the show is kept)">New chat</button>
+    <button class="small" id="aiGear" title="API key">Key</button>
+    <button class="small" id="aiClose">Close</button></div>
+  <div class="aiset" id="aiSet" hidden>
+    <label>Claude API key <input type="password" id="aiKey" autocomplete="off" placeholder="sk-ant-…"></label>
+    <label><input type="checkbox" id="aiRemember"> Remember the key in this browser</label>
+    <small>Your messages and this show's contents (names, racks, settings) go to Anthropic with your key, billed to
+      your Anthropic account. Get a key at console.anthropic.com. The key never leaves this browser except to Anthropic.</small>
+  </div>
+  <div id="aiLog" aria-live="polite"></div>
+  <form id="aiForm"><textarea id="aiIn" rows="2" placeholder="e.g. Name channels 1-4 Kick In, Kick Out, Snare Top, Snare Bot and colour them red"></textarea>
+    <button class="primary" id="aiSend" type="submit">Send</button><button id="aiStop" type="button" hidden>Stop</button></form>
+</aside>
 
 <script>/* js-sha3 0.8.0 (c) Chen Yi-Cyuan, MIT — inlined for the .emo exporter */
 /**
@@ -15365,6 +15402,250 @@ $("#btnEmoExp").onclick=async()=>{
     if(dl)await dl.save({filename:fileStem()+".emo",data:blob});
     setStatus(`.emo exported for LV1 V${ver} — open it in LV1 (File > Load Session).`);
   }catch(err){if(err&&err.code==="declined")return;setStatus(".emo export failed: "+(err.message||err),true);}
+};
+/* ---------- Assistant (Claude) ----------
+   A chat side panel: Claude edits the show through the same actions as the UI (tools below), with the user's own API
+   key kept in this browser (a later Waves release: point AI_BASE at a Waves relay that holds the key). Messages API
+   with a manual streaming tool loop (@anthropic-ai/sdk, browser build from jsDelivr, pinned); every tool input is
+   checked against its schema before it runs (eager input streaming); "Undo changes" restores the show from before the
+   assistant's last turn that changed it. */
+const AI_SDK="https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.14.0/+esm",AI_MODEL="claude-opus-5-5",AI_BASE=null;
+const AI={mod:null,client:null,key:"",msgs:[],busy:false,stream:null,undo:null,bubble:null};
+const aiLs=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}catch(_){}return null;};
+const AI_KINDS={channel:"ch",group:"grp",fx:"fx",monitor:"aux",matrix:"mtx",master:"mst"};
+const AI_KIND_NAME={ch:"channel",grp:"group",fx:"fx",aux:"monitor",mtx:"matrix",mst:"master"};
+const AI_SYSTEM=`You are the assistant inside the Waves LV1 Show Builder, a web app that prepares shows for the Waves eMotion LV1 live mixer and exports them as LV1 session files (.emo). The user is a live-sound engineer.
+
+How the builder is organised:
+- Strip kinds: channel (inputs), group, fx, monitor (aux sends), matrix, and the master (one strip). Strips are numbered from 1 within their kind; an unnamed strip shows a default name such as "Channel 3".
+- A channel is mono or stereo. Groups and FX are stereo. A channel's group is a group's name, or "MASTER" for the main mix.
+- Strip colours are LV1's 32-colour palette, numbered 1-32 (0 = no colour): ${LV1PAL.map((c,x)=>`${x+1}=rgb(${c})`).join(" ")}.
+- Every channel, group, FX and the master has a rack of up to 8 plugin slots. A new strip has LV1's stock rack EMO-F2, EMO-D5, EMO-Q4. Plugin names must be exact catalogue names (use find_plugins); the mono / stereo / mono-to-stereo variant follows the strip automatically, and a plugin without a variant for that strip cannot go there.
+- Some plugins take a side-chain (key input) from another strip, tapped Pre-Fader, Post-Fader, Post-Pan or at the Input.
+
+How to work:
+- Call get_show before changing anything, and again after changes when you need the result.
+- Make exactly the changes the user asked for; ask one short question when a request is ambiguous (which strip, which plugin).
+- After changes, say in a sentence or two what changed. Keep answers short; plain text, no tables.
+- You cannot yet change input patching, routing to groups beyond the channel's group, plugin settings or the stage plot, nor export or save files: say so and point the user to the tab that does it (INPUTS, OUTPUTS, PATCH, STAGE, the plugin's Edit window, Export .emo).`;
+const AI_TOOLS=[
+  {name:"get_show",description:"The current show: name, mixer configuration, and every strip (number, name, mono/stereo, group, colour, input-list fields, rack with side-chains). Unnamed strips without settings are left out.",
+   input_schema:{type:"object",properties:{},additionalProperties:false}},
+  {name:"find_plugins",description:"Search the Waves plugin catalogue the builder can place in racks. Returns up to 40 [name, formats (M mono / S stereo / X mono-to-stereo), category, takes a side-chain].",
+   input_schema:{type:"object",properties:{query:{type:"string",description:"Part of the name, case-insensitive; empty = all"},category:{type:"string",description:"Exact category, e.g. Dynamics, Reverb, EQ"},sidechain_only:{type:"boolean"}},additionalProperties:false}},
+  {name:"update_strips",description:"Change name, mono/stereo (channels only), group (channels; a group's name or MASTER), colour (1-32, 0 = none) or the input-list fields mic, stand, position, notes of one or more strips.",
+   input_schema:{type:"object",properties:{changes:{type:"array",items:{type:"object",properties:{
+     kind:{type:"string",enum:["channel","group","fx","monitor","matrix","master"]},number:{type:"integer",minimum:1},
+     name:{type:"string"},stereo:{type:"boolean"},group:{type:"string"},color:{type:"integer",minimum:0,maximum:32},
+     mic:{type:"string"},stand:{type:"string"},position:{type:"string"},notes:{type:"string"}},required:["kind","number"],additionalProperties:false}}},
+     required:["changes"],additionalProperties:false}},
+  {name:"set_rack",description:"Replace a strip's rack: up to 8 slots in order, each an exact plugin name or null for an empty slot. A slot that keeps the same plugin keeps its settings.",
+   input_schema:{type:"object",properties:{kind:{type:"string",enum:["channel","group","fx","master"]},number:{type:"integer",minimum:1},
+     plugins:{type:"array",maxItems:8,items:{type:["string","null"]}}},required:["kind","number","plugins"],additionalProperties:false}},
+  {name:"set_sidechain",description:"Set or clear the side-chain (key input) of the plugin in a rack slot. Source: a strip by kind and number, or the master; tap: Pre-Fader (default), Post-Fader, Post-Pan or Input. source_kind none clears it.",
+   input_schema:{type:"object",properties:{kind:{type:"string",enum:["channel","group","fx","master"]},number:{type:"integer",minimum:1},slot:{type:"integer",minimum:1,maximum:8},
+     source_kind:{type:"string",enum:["channel","group","fx","monitor","matrix","master","none"]},source_number:{type:"integer",minimum:1},
+     tap:{type:"string",enum:["Pre-Fader","Post-Fader","Post-Pan","Input"]}},required:["kind","number","slot","source_kind"],additionalProperties:false}},
+].map(t=>({...t,eager_input_streaming:true}));
+// the parsed input matches its schema (types, enums, ranges, required, no extra keys) -- the tolerant stream parser
+// can hand back a truncated object, so nothing runs unchecked
+function aiValid(s,v){
+  if(Array.isArray(s.type))return s.type.some(t=>aiValid({...s,type:t},v));
+  if(s.type==="null")return v===null;
+  if(s.type==="string")return typeof v==="string"&&(!s.enum||s.enum.includes(v));
+  if(s.type==="boolean")return typeof v==="boolean";
+  if(s.type==="integer")return Number.isInteger(v)&&(s.minimum===undefined||v>=s.minimum)&&(s.maximum===undefined||v<=s.maximum);
+  if(s.type==="array")return Array.isArray(v)&&(s.maxItems===undefined||v.length<=s.maxItems)&&v.every(x=>aiValid(s.items,x));
+  if(s.type==="object"){
+    if(!v||typeof v!=="object"||Array.isArray(v))return false;
+    if((s.required||[]).some(k=>!(k in v)))return false;
+    return Object.entries(v).every(([k,x])=>s.properties[k]?aiValid(s.properties[k],x):s.additionalProperties!==false);
+  }
+  return true;
+}
+const aiList=k=>k==="mst"?null:listFor[k]();
+function aiHolder(kind,number){ // [page kind, index, holder] or an error string
+  const k=AI_KINDS[kind];if(!k)return "unknown kind "+kind;
+  if(k==="mst")return [k,0,state.master];
+  const list=aiList(k),i=number-1;
+  return i>=0&&i<list.length?[k,i,list[i]]:`${kind} ${number} does not exist (this show has ${list.length})`;
+}
+const aiStripName=(k,i)=>k==="mst"?((state.master.name||"").trim()||"MASTER"):((aiList(k)[i].name||"").trim()||DEFNAME[k](i));
+function aiRackOut(r){
+  if(!r)return "stock (EMO-F2, EMO-D5, EMO-Q4)";
+  return r.slots.map((n,x)=>{const sc=((r.params||[])[x]||{}).sc;
+    return n?`${x+1}:${n}${sc?` [side-chain ${sc.type==="main"?"master":(sc.name||"Channel "+((sc.index??0)+1))}, ${SC_TAPS[scTapOf(sc)][0]}]`:""}`:`${x+1}:empty`;}).join(", ")||"empty";
+}
+function aiGetShow(){
+  const c=cfg(),out={show:state.show.name||"(untitled)",config:{inputs:c.ch,groups:c.grp,fx:FX_COUNT,monitors:c.mon,matrixes:MTX_COUNT}};
+  for(const k of ["ch","grp","fx","aux","mtx"]){
+    out[AI_KIND_NAME[k]+"s"]=aiList(k).map((s,i)=>{
+      const named=(s.name||"").trim(),o={number:i+1,name:named||DEFNAME[k](i)};
+      if(k==="ch")o.stereo=!!s.stereo;
+      if(k==="ch"&&s.group)o.group=s.group;
+      if(s.color!==null&&s.color!==undefined)o.color=s.color+1;
+      for(const f of ["mic","stand","pos","notes"])if(s[f])o[f==="pos"?"position":f]=s[f];
+      if(s.rack)o.rack=aiRackOut(s.rack);
+      return named||s.rack||s.color!=null||o.group?o:null;}).filter(Boolean);
+  }
+  out.master={name:aiStripName("mst",0),rack:aiRackOut(state.master.rack)};
+  return JSON.stringify(out);
+}
+function aiFindPlugins({query="",category="",sidechain_only=false}){
+  const q=query.trim().toLowerCase();
+  const hits=PLUGINS.filter(([n,,c])=>(!q||n.toLowerCase().includes(q))&&(!category||(c||"")===category)&&(!sidechain_only||SC_PLUGINS.has(n)));
+  return JSON.stringify({total:hits.length,plugins:hits.slice(0,40).map(([n,f,c])=>[n,f,c||"Other",SC_PLUGINS.has(n)]),
+    categories:[...new Set(PLUGINS.map(p=>p[2]||"Other"))].sort()});
+}
+function aiUpdateStrips({changes}){
+  const done=[],errs=[];
+  // group assignments last: a group renamed in the same request is then found by its new name
+  changes=[...changes.map(c=>{const {group,...rest}=c;return rest;}),...changes.filter(c=>c.group!==undefined).map(c=>({kind:c.kind,number:c.number,group:c.group}))];
+  for(const ch of changes){
+    const h=aiHolder(ch.kind,ch.number);if(typeof h==="string"){errs.push(h);continue;}
+    const [k,i,s]=h,was=aiStripName(k,i),what=[];
+    if(ch.name!==undefined){s.name=ch.name.trim();what.push("name");}
+    if(ch.stereo!==undefined){if(k!=="ch")errs.push(`${ch.kind} ${ch.number}: only channels switch mono/stereo`);else{s.stereo=ch.stereo;what.push(ch.stereo?"stereo":"mono");}}
+    if(ch.group!==undefined){
+      const g=ch.group.trim();
+      if(k!=="ch")errs.push(`${ch.kind} ${ch.number}: only channels take a group here`);
+      else if(/^master$/i.test(g)||!g){s.group="";what.push("group MASTER");}
+      else if(state.groups.some(x=>(x.name||"").trim()===g)){s.group=g;what.push("group "+g);}
+      else errs.push(`no group named "${g}" (name the group first)`);
+    }
+    if(ch.color!==undefined){s.color=ch.color?ch.color-1:null;what.push("colour");}
+    for(const [f,key] of [["mic","mic"],["stand","stand"],["position","pos"],["notes","notes"]])
+      if(ch[f]!==undefined){if(k==="ch"||(k==="aux"&&(key==="pos"||key==="notes"))){s[key]=ch[f];what.push(f);}else errs.push(`${ch.kind} ${ch.number}: no ${f} field`);}
+    if(what.length)done.push(`${was}: ${what.join(", ")}`);
+  }
+  if(done.length)render();
+  return JSON.stringify({changed:done,errors:errs});
+}
+function aiSetRack({kind,number,plugins}){
+  const h=aiHolder(kind,number);if(typeof h==="string")return JSON.stringify({error:h});
+  const [k,i,s]=h,st=holderStereo(k,s),bad=[];
+  for(const n of plugins)if(n!==null){
+    const p=PLUGINS.find(x=>x[0]===n);
+    if(!p)bad.push(`"${n}" is not a catalogue name (use find_plugins)`);
+    else if(!rackFits(n,st))bad.push(`${n} has no ${st?"stereo":"mono"} variant`);
+  }
+  if(bad.length)return JSON.stringify({error:"rack not changed",problems:bad});
+  const old=s.rack||STOCK_RACK(),oldP=rackParams(old);
+  s.rack=rackTrim({slots:[...plugins],params:plugins.map((n,x)=>n&&old.slots[x]===n&&oldP[x]?oldP[x]:null)});
+  render();
+  return JSON.stringify({strip:aiStripName(k,i),rack:aiRackOut(s.rack)});
+}
+function aiSetSidechain({kind,number,slot,source_kind,source_number,tap}){
+  const h=aiHolder(kind,number);if(typeof h==="string")return JSON.stringify({error:h});
+  const [k,i,s]=h,r=s.rack||STOCK_RACK(),n=r.slots[slot-1];
+  if(!n)return JSON.stringify({error:`slot ${slot} of ${aiStripName(k,i)} is empty`});
+  if(!s.rack)s.rack=r;
+  if(source_kind==="none"){setRackSc(k,i,slot-1,"",0);return JSON.stringify({cleared:`${n} on ${aiStripName(k,i)}`});}
+  if(!SC_PLUGINS.has(n)&&!((r.params||[])[slot-1]||{}).sc)return JSON.stringify({error:`${n} takes no side-chain`});
+  let src;
+  if(source_kind==="master")src="main";
+  else{
+    const sh=aiHolder(source_kind,source_number||0);if(typeof sh==="string")return JSON.stringify({error:sh});
+    const [sk,si,ss]=sh,nm=(ss.name||"").trim();
+    if(!nm&&sk!=="ch")return JSON.stringify({error:`${source_kind} ${source_number} needs a name before it can feed a side-chain`});
+    src=nm?`${sk}|n|${ss.name}`:`ch|i|${si}`;
+  }
+  const t=Math.max(0,SC_TAPS.findIndex(([x])=>x===(tap||"Pre-Fader")));
+  setRackSc(k,i,slot-1,src,t);
+  return JSON.stringify({strip:aiStripName(k,i),rack:aiRackOut(s.rack)});
+}
+const AI_RUN={get_show:aiGetShow,find_plugins:aiFindPlugins,update_strips:aiUpdateStrips,set_rack:aiSetRack,set_sidechain:aiSetSidechain};
+const AI_CHANGES=new Set(["update_strips","set_rack","set_sidechain"]);
+function aiLine(cls,text){const d=document.createElement("div");d.className="aim "+cls;d.textContent=text;$("#aiLog").append(d);$("#aiLog").scrollTop=1e9;return d;}
+function aiBusy(on){AI.busy=on;$("#aiSend").hidden=on;$("#aiStop").hidden=!on;$("#aiIn").disabled=on;}
+async function aiClientFor(key){
+  if(!AI.mod)AI.mod=await import(AI_SDK);
+  if(!AI.client||AI.key!==key){const A=AI.mod.default;
+    AI.client=new A({apiKey:key,dangerouslyAllowBrowser:true,...(AI_BASE?{baseURL:AI_BASE}:{})});AI.key=key;}
+  return AI.client;
+}
+async function aiAsk(text){
+  const key=($("#aiKey").value||"").trim();
+  if(!key){$("#aiSet").hidden=false;$("#aiKey").focus();aiLine("e","Paste your Claude API key first (Key).");return;}
+  aiLine("u",text);aiBusy(true);
+  const before=JSON.stringify(state);let changed=false;
+  AI.msgs.push({role:"user",content:text});
+  try{
+    const client=await aiClientFor(key),A=AI.mod.default;
+    for(let step=0,retries=0;step<20;step++){
+      AI.bubble=null;const think=aiLine("t","Thinking…");
+      const stream=client.beta.messages.stream({model:AI_MODEL,max_tokens:64000,output_config:{effort:"medium"},
+        betas:["server-side-fallback-2026-07-01"],fallbacks:"default",cache_control:{type:"ephemeral"},
+        system:AI_SYSTEM,tools:AI_TOOLS,messages:AI.msgs});
+      AI.stream=stream;
+      stream.on("text",d=>{if(!AI.bubble){think.remove();AI.bubble=aiLine("a","");}AI.bubble.textContent+=d;$("#aiLog").scrollTop=1e9;});
+      let msg;
+      try{msg=await stream.finalMessage();retries=0;}
+      catch(err){ // an unparseable tool input or a dropped connection: re-issue the turn; API errors go up
+        think.remove();if(err instanceof A.APIError||retries++>=2)throw err;step--;continue;}
+      think.remove();
+      if(msg.stop_reason==="refusal"){aiLine("e","Claude declined this request.");break;}
+      if(msg.stop_reason==="pause_turn"){AI.msgs.push({role:"assistant",content:msg.content});continue;}
+      AI.msgs.push({role:"assistant",content:msg.content});
+      const uses=msg.content.filter(b=>b.type==="tool_use");
+      if(!uses.length)break;
+      const results=uses.map(b=>{
+        const tool=AI_TOOLS.find(t=>t.name===b.name);
+        if(msg.stop_reason==="max_tokens")return {type:"tool_result",tool_use_id:b.id,is_error:true,content:"input cut off at max_tokens; not run"};
+        if(!tool||!aiValid(tool.input_schema,b.input))return {type:"tool_result",tool_use_id:b.id,is_error:true,content:JSON.stringify({INVALID_JSON:JSON.stringify(b.input)})};
+        try{
+          const out=AI_RUN[b.name](b.input);
+          if(AI_CHANGES.has(b.name)){changed=true;const o=JSON.parse(out);
+            const errs=o.error?[o.error,...(o.problems||[])]:o.errors||[];
+            if(o.changed&&o.changed.length)aiLine("t","✓ "+o.changed.join("; "));
+            else if(o.cleared)aiLine("t","✓ side-chain cleared: "+o.cleared);
+            else if(o.strip)aiLine("t","✓ "+o.strip+": "+o.rack);
+            if(errs.length)aiLine("t","✗ "+errs.join("; "));}
+          return {type:"tool_result",tool_use_id:b.id,content:out};
+        }catch(e){return {type:"tool_result",tool_use_id:b.id,is_error:true,content:String(e&&e.message||e)};}
+      });
+      AI.msgs.push({role:"user",content:results});
+      if(msg.stop_reason==="max_tokens")break;
+    }
+  }catch(err){
+    const A=AI.mod&&AI.mod.default;
+    aiLine("e",!A?"Could not load the Claude SDK (offline?): "+(err&&err.message||err)
+      :err instanceof A.APIUserAbortError?"Stopped."
+      :err instanceof A.AuthenticationError?"The API key was rejected - check it under Key."
+      :err instanceof A.RateLimitError?"Rate limited by the API - try again in a moment."
+      :err instanceof A.APIError?`API error ${err.status||""}: ${err.message}`:"Error: "+(err&&err.message||err));
+    // keep the history valid: a turn that stopped before its tool results drops back to the last complete message
+    while(AI.msgs.length&&AI.msgs[AI.msgs.length-1].role==="assistant"&&AI.msgs[AI.msgs.length-1].content.some(b=>b.type==="tool_use"))AI.msgs.pop();
+  }finally{
+    AI.stream=null;aiBusy(false);
+    if(changed){AI.undo=before;$("#aiUndo").disabled=false;}
+    $("#aiIn").focus();
+  }
+}
+function aiOpen(on){
+  $("#aiPanel").hidden=!on;
+  if(on){
+    const k=aiLs("lv1sb.claudeKey");if(k&&!$("#aiKey").value){$("#aiKey").value=k;$("#aiRemember").checked=true;}
+    if(!$("#aiKey").value)$("#aiSet").hidden=false;
+    if(!$("#aiLog").children.length){const d=document.createElement("div");d.className="aihint";
+      d.textContent="Ask for changes in plain words - names, colours, mono/stereo, groups, racks, side-chains - or ask about the show. Undo changes puts the show back as it was before the assistant's last edit.";$("#aiLog").append(d);}
+    $("#aiIn").focus();
+  }
+}
+$("#btnAi").onclick=()=>aiOpen($("#aiPanel").hidden);
+$("#aiClose").onclick=()=>aiOpen(false);
+$("#aiGear").onclick=()=>{$("#aiSet").hidden=!$("#aiSet").hidden;};
+$("#aiKey").addEventListener("change",()=>{if($("#aiRemember").checked)aiLs("lv1sb.claudeKey",$("#aiKey").value.trim()||null);});
+$("#aiRemember").addEventListener("change",e=>aiLs("lv1sb.claudeKey",e.target.checked?($("#aiKey").value.trim()||null):null));
+$("#aiForm").addEventListener("submit",e=>{e.preventDefault();const t=$("#aiIn").value.trim();if(!t||AI.busy)return;$("#aiIn").value="";aiAsk(t);});
+$("#aiIn").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("#aiForm").requestSubmit();}});
+$("#aiStop").onclick=()=>{if(AI.stream)AI.stream.abort();};
+$("#aiNew").onclick=()=>{if(AI.stream)AI.stream.abort();AI.msgs=[];$("#aiLog").textContent="";aiOpen(true);};
+$("#aiUndo").onclick=()=>{
+  if(!AI.undo)return;
+  state=JSON.parse(AI.undo);AI.undo=null;$("#aiUndo").disabled=true;clearSel();rackOpen=null;applyConfig();render();
+  aiLine("t","↶ Show restored to before the assistant's last changes.");
+  AI.msgs.push({role:"user",content:"(I used Undo: the show is back to how it was before your last changes. Call get_show before more edits.)"});
 };
 $("#btnEmoImp").onclick=()=>$("#fileEmo").click();
 $("#fileEmo").addEventListener("change",async e=>{
